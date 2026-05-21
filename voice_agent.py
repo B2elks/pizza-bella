@@ -305,11 +305,11 @@ async def handle_call(elks_ws):
     log.info("New WebSocket connection from %s", elks_ws.remote_address)
 
     data = json.loads(await elks_ws.recv())
-    if data.get("type") != "call_started":
-        log.error("Expected call_started, got: %s", data.get("type"))
+    if data.get("t") != "hello":
+        log.error("Expected hello, got: %s (full=%s)", data.get("t"), data)
         return
 
-    call_id = data.get("call_id", "unknown")
+    call_id = data.get("callid", "unknown")
     caller = data.get("from", "unknown")
     called = data.get("to", "unknown")
     log.info("Call started: call_id=%s from=%s to=%s", call_id, caller, called)
@@ -338,14 +338,13 @@ async def handle_call(elks_ws):
         tools = [ORDER_TOOL]
         greeting = "Hälsa kunden välkommen till Pizzeria Elken och fråga vad de vill beställa."
 
-    await elks_ws.send(json.dumps({"type": "start_stream", "stream": "agent", "codec": CODEC}))
-    await elks_ws.send(json.dumps({"type": "start_stream", "stream": "caller", "codec": CODEC}))
+    await elks_ws.send(json.dumps({"t": "sending", "format": CODEC}))
+    await elks_ws.send(json.dumps({"t": "listening", "format": CODEC}))
 
     openai_ws = await websockets.connect(
-        "wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-12-17",
+        "wss://api.openai.com/v1/realtime?model=gpt-realtime",
         additional_headers={
             "Authorization": f"Bearer {OPENAI_API_KEY}",
-            "OpenAI-Beta": "realtime=v1",
         },
     )
     log.info("Connected to OpenAI Realtime")
@@ -353,17 +352,24 @@ async def handle_call(elks_ws):
     await openai_ws.send(json.dumps({
         "type": "session.update",
         "session": {
-            "modalities": ["audio", "text"],
+            "type": "realtime",
+            "model": "gpt-realtime",
             "instructions": instructions,
-            "voice": "alloy",
-            "input_audio_format": "pcm16",
-            "output_audio_format": "pcm16",
-            "input_audio_transcription": {"model": "whisper-1"},
-            "turn_detection": {
-                "type": "server_vad",
-                "threshold": 0.7,
-                "prefix_padding_ms": 300,
-                "silence_duration_ms": 800,
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "transcription": {"model": "whisper-1"},
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "threshold": 0.7,
+                        "prefix_padding_ms": 300,
+                        "silence_duration_ms": 800,
+                    },
+                },
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": "alloy",
+                },
             },
             "tools": tools,
         },
@@ -372,7 +378,6 @@ async def handle_call(elks_ws):
     await openai_ws.send(json.dumps({
         "type": "response.create",
         "response": {
-            "modalities": ["audio", "text"],
             "instructions": greeting,
         },
     }))
@@ -382,16 +387,16 @@ async def handle_call(elks_ws):
         try:
             async for message in elks_ws:
                 msg = json.loads(message)
-                if msg.get("type") == "audio":
+                if msg.get("t") == "audio":
                     await openai_ws.send(json.dumps({
                         "type": "input_audio_buffer.append",
                         "audio": msg["data"],
                     }))
-                elif msg.get("type") == "close":
+                elif msg.get("t") == "bye":
                     log.info("Call closed by 46elks")
                     break
-        except websockets.exceptions.ConnectionClosed:
-            pass
+        except websockets.exceptions.ConnectionClosed as e:
+            log.info("elks_to_openai closed: code=%s reason=%s", getattr(e, 'code', None), getattr(e, 'reason', None))
         finally:
             await openai_ws.close()
 
@@ -400,21 +405,20 @@ async def handle_call(elks_ws):
     async def openai_to_elks():
         """OpenAI audio → caller + handle function calls."""
         function_call_args = {}
-        order_submitted = False
 
         try:
             async for message in openai_ws:
                 msg = json.loads(message)
                 event_type = msg.get("type")
 
-                if event_type == "response.audio.delta":
-                    await elks_ws.send(json.dumps({"type": "audio", "data": msg["delta"]}))
+                if event_type == "response.output_audio.delta":
+                    await elks_ws.send(json.dumps({"t": "audio", "data": msg["delta"]}))
 
                 elif event_type == "input_audio_buffer.speech_started":
                     log.info("User speaking — cancelling assistant response")
                     await openai_ws.send(json.dumps({"type": "response.cancel"}))
-                    await elks_ws.send(json.dumps({"type": "cancel_stream", "stream": "agent"}))
-                    await elks_ws.send(json.dumps({"type": "start_stream", "stream": "agent", "codec": CODEC}))
+                    await elks_ws.send(json.dumps({"t": "interrupt"}))
+                    await elks_ws.send(json.dumps({"t": "sending", "format": CODEC}))
 
                 elif event_type == "response.function_call_arguments.delta":
                     call_item_id = msg.get("call_id", "")
@@ -434,16 +438,12 @@ async def handle_call(elks_ws):
                         try:
                             order_data = json.loads(fn_args_str)
                             result = process_order(order_data, caller, call_id)
-                            if result.get("success"):
-                                order_submitted = True
                         except json.JSONDecodeError:
                             result = {"success": False, "error": "Ogiltiga argument"}
                     elif fn_name == "update_order" and change_order:
                         try:
                             order_data = json.loads(fn_args_str)
                             result = process_update_order(change_order["id"], order_data)
-                            if result.get("success"):
-                                order_submitted = True
                         except json.JSONDecodeError:
                             result = {"success": False, "error": "Ogiltiga argument"}
 
@@ -463,7 +463,7 @@ async def handle_call(elks_ws):
                 elif event_type == "conversation.item.input_audio_transcription.completed":
                     log.info("Kund: %s", msg.get("transcript", "").strip())
 
-                elif event_type == "response.audio_transcript.done":
+                elif event_type == "response.output_audio_transcript.done":
                     log.info("Bella: %s", msg.get("transcript", "").strip())
 
                 elif event_type == "response.done":
@@ -471,24 +471,13 @@ async def handle_call(elks_ws):
                     if usage:
                         call_usage.append(usage)
 
-                    # Hang up after the confirmation response following a successful order
-                    if order_submitted:
-                        log.info("Order confirmed — hanging up in 1s")
-                        await asyncio.sleep(1)
-                        try:
-                            await elks_ws.send(json.dumps({"type": "hangup"}))
-                            log.info("Hangup sent to 46elks")
-                        except Exception as e:
-                            log.warning("Failed to send hangup: %s", e)
-                        break
-
                 elif event_type == "error":
                     error = msg.get("error", {})
                     if error.get("code") != "response_cancel_not_active":
                         log.error("OpenAI error: %s", error)
 
-        except websockets.exceptions.ConnectionClosed:
-            pass
+        except websockets.exceptions.ConnectionClosed as e:
+            log.info("openai_to_elks closed: code=%s reason=%s", getattr(e, 'code', None), getattr(e, 'reason', None))
 
     await asyncio.gather(elks_to_openai(), openai_to_elks())
 
