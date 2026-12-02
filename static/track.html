@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Din beställning — Pizzeria Elken</title>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+        --bg: #faf7f2;
+        --panel: #ffffff;
+        --border: #e8e0d4;
+        --text: #2c1810;
+        --muted: #8b7355;
+        --accent: #8b3a1a;
+        --accent-light: #a0522d;
+        --green: #27ae60;
+        --green-light: #2ecc71;
+        --orange: #e67e22;
+        --blue: #2980b9;
+        --gold: #f5c842;
+    }
+    body {
+        font-family: 'Inter', -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        padding-bottom: 2rem;
+    }
+
+    .header {
+        background: linear-gradient(135deg, #5c1a08 0%, #8b3a1a 50%, #5c1a08 100%);
+        color: white;
+        text-align: center;
+        padding: 1.25rem 1rem;
+        position: relative;
+    }
+    .header::after {
+        content: '';
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        height: 3px;
+        background: linear-gradient(90deg, transparent, #f5c842 50%, transparent);
+    }
+    .header h1 {
+        font-family: 'Playfair Display', serif;
+        font-size: 1.5rem;
+        letter-spacing: .5px;
+        color: #fde8a0;
+    }
+    .header p {
+        font-size: .82rem;
+        opacity: .7;
+        margin-top: 4px;
+    }
+
+    .container {
+        max-width: 480px;
+        margin: 0 auto;
+        padding: 1rem;
+    }
+
+    .progress {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 1.5rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 2px 8px rgba(0,0,0,.04);
+    }
+    .progress-steps {
+        display: flex;
+        justify-content: space-between;
+        position: relative;
+        margin-bottom: 1rem;
+    }
+    .progress-steps::before {
+        content: '';
+        position: absolute;
+        top: 18px;
+        left: 28px;
+        right: 28px;
+        height: 3px;
+        background: var(--border);
+        z-index: 0;
+    }
+    .progress-steps .line-fill {
+        position: absolute;
+        top: 18px;
+        left: 28px;
+        height: 3px;
+        background: var(--green);
+        z-index: 1;
+        transition: width .6s ease;
+    }
+    .step {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        z-index: 2;
+        flex: 1;
+    }
+    .step-circle {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        background: var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1rem;
+        margin-bottom: 6px;
+        transition: all .3s;
+    }
+    .step.active .step-circle {
+        background: var(--green);
+        box-shadow: 0 0 0 6px rgba(39,174,96,.15);
+        animation: pulse-green 2s infinite;
+    }
+    .step.done .step-circle { background: var(--green); }
+    .step-label {
+        font-size: .7rem;
+        font-weight: 600;
+        color: var(--muted);
+        text-align: center;
+    }
+    .step.active .step-label,
+    .step.done .step-label {
+        color: var(--green);
+        font-weight: 700;
+    }
+    @keyframes pulse-green {
+        0%, 100% { box-shadow: 0 0 0 6px rgba(39,174,96,.15); }
+        50% { box-shadow: 0 0 0 12px rgba(39,174,96,.08); }
+    }
+
+    .status-message {
+        text-align: center;
+        padding: .75rem;
+        border-radius: 10px;
+        font-weight: 600;
+        font-size: .92rem;
+    }
+    .status-message.new { background: #fff3e0; color: #e65100; }
+    .status-message.oven { background: #fce4ec; color: var(--accent); }
+    .status-message.ready { background: #e8f5e9; color: #2e7d32; }
+    .status-message.picked { background: #e3f2fd; color: #1565c0; }
+
+    .order-card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 1.25rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 2px 8px rgba(0,0,0,.04);
+    }
+    .order-card h2 {
+        font-size: .88rem;
+        font-weight: 700;
+        margin-bottom: .75rem;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .order-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: .55rem 0;
+        border-bottom: 1px solid #f5f0ea;
+        font-size: .88rem;
+    }
+    .order-item:last-child { border-bottom: none; }
+    .order-item .name { font-weight: 500; }
+    .order-item .qty { color: var(--muted); font-weight: 600; margin-right: 4px; }
+    .order-item .price { font-weight: 700; color: var(--muted); }
+    .order-item .extra-tag {
+        font-size: .65rem;
+        background: #e8f5e9;
+        color: #2e7d32;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-weight: 600;
+        margin-left: 6px;
+    }
+    .order-total {
+        display: flex;
+        justify-content: space-between;
+        padding-top: .75rem;
+        margin-top: .5rem;
+        border-top: 2px solid var(--text);
+        font-weight: 800;
+        font-size: 1.05rem;
+    }
+
+    .modify-note {
+        text-align: center;
+        font-size: .78rem;
+        color: var(--muted);
+        margin-top: .5rem;
+        font-style: italic;
+    }
+    .locked-note {
+        text-align: center;
+        font-size: .82rem;
+        color: var(--accent);
+        font-weight: 600;
+        margin-top: .5rem;
+    }
+
+    .upsell {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 1.25rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 2px 8px rgba(0,0,0,.04);
+    }
+    .upsell h2 {
+        font-size: .88rem;
+        font-weight: 700;
+        margin-bottom: .5rem;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .upsell-subtitle {
+        font-size: .78rem;
+        color: var(--muted);
+        margin-bottom: .75rem;
+    }
+    .upsell-cat {
+        font-size: .72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: .8px;
+        color: var(--muted);
+        margin: .75rem 0 .4rem;
+    }
+    .upsell-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: .5rem .6rem;
+        border-radius: 10px;
+        margin-bottom: 4px;
+        border: 1.5px solid transparent;
+        transition: all .15s;
+    }
+    .upsell-item.has-qty {
+        background: #e8f5e9;
+        border-color: var(--green);
+    }
+    .upsell-item .emoji { font-size: 1.3rem; }
+    .upsell-item .info { flex: 1; }
+    .upsell-item .info .name { font-weight: 600; font-size: .85rem; }
+    .upsell-item .info .unit-price { font-size: .72rem; color: var(--muted); }
+
+    .qty-controls {
+        display: flex;
+        align-items: center;
+        gap: 0;
+    }
+    .qty-btn {
+        width: 32px;
+        height: 32px;
+        border: 1.5px solid var(--border);
+        background: var(--panel);
+        border-radius: 8px;
+        font-size: 1rem;
+        font-weight: 700;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text);
+        transition: all .15s;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .qty-btn:active { transform: scale(0.92); }
+    .qty-btn.minus {
+        border-radius: 8px 0 0 8px;
+        border-right: none;
+    }
+    .qty-btn.plus {
+        border-radius: 0 8px 8px 0;
+        border-left: none;
+        background: var(--gold);
+        border-color: var(--gold);
+        color: #2c1810;
+    }
+    .qty-btn.plus:hover { background: #e6b830; }
+    .qty-btn.minus:hover { background: #fef5f5; border-color: var(--accent); color: var(--accent); }
+    .qty-display {
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: .85rem;
+        font-weight: 700;
+        border: 1.5px solid var(--border);
+        border-left: none;
+        border-right: none;
+        background: var(--bg);
+        color: var(--text);
+    }
+    .qty-display.zero { color: var(--muted); }
+
+    /* Add button for items with 0 qty */
+    .add-btn {
+        background: var(--gold);
+        color: #2c1810;
+        padding: 6px 14px;
+        border-radius: 20px;
+        font-size: .78rem;
+        font-weight: 700;
+        white-space: nowrap;
+        border: none;
+        cursor: pointer;
+        transition: all .15s;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .add-btn:hover { background: #e6b830; }
+    .add-btn:active { transform: scale(0.95); }
+
+    .no-order {
+        text-align: center;
+        padding: 3rem 1rem;
+    }
+    .no-order .icon { font-size: 4rem; margin-bottom: 1rem; }
+    .no-order h2 {
+        font-family: 'Playfair Display', serif;
+        font-size: 1.3rem;
+        margin-bottom: .5rem;
+    }
+    .no-order p { color: var(--muted); font-size: .9rem; }
+
+    .footer {
+        text-align: center;
+        padding: 1rem;
+        font-size: .75rem;
+        color: var(--muted);
+    }
+    .footer a { color: var(--accent); text-decoration: none; }
+
+    .loading {
+        text-align: center;
+        padding: 3rem;
+        color: var(--muted);
+    }
+    .spinner {
+        width: 40px;
+        height: 40px;
+        border: 3px solid var(--border);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin .8s linear infinite;
+        margin: 0 auto 1rem;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .toast {
+        position: fixed;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%) translateY(80px);
+        background: #2c1810;
+        color: white;
+        padding: .6rem 1.25rem;
+        border-radius: 10px;
+        font-size: .85rem;
+        font-weight: 600;
+        box-shadow: 0 4px 20px rgba(0,0,0,.2);
+        transition: transform .3s ease;
+        z-index: 100;
+    }
+    .toast.show { transform: translateX(-50%) translateY(0); }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <h1>Pizzeria Elken</h1>
+    <p>Följ din beställning</p>
+</div>
+
+<div class="container">
+    <div id="loading" class="loading">
+        <div class="spinner"></div>
+        Laddar din beställning...
+    </div>
+
+    <div id="no-order" class="no-order" style="display:none">
+        <div class="icon">🦌</div>
+        <h2>Ingen aktiv beställning</h2>
+        <p>Ring oss på <a href="tel:+46766867777" style="color:var(--accent);font-weight:600">076-686 77 77</a> för att beställa!</p>
+    </div>
+
+    <div id="order-view" style="display:none">
+        <div class="progress">
+            <div class="progress-steps">
+                <div class="line-fill" id="progress-line"></div>
+                <div class="step" id="step-new">
+                    <div class="step-circle">📋</div>
+                    <div class="step-label">Beställd</div>
+                </div>
+                <div class="step" id="step-oven">
+                    <div class="step-circle">🔥</div>
+                    <div class="step-label">Tillagas</div>
+                </div>
+                <div class="step" id="step-ready">
+                    <div class="step-circle">✅</div>
+                    <div class="step-label">Klar</div>
+                </div>
+                <div class="step" id="step-picked">
+                    <div class="step-circle">🎉</div>
+                    <div class="step-label">Hämtad</div>
+                </div>
+            </div>
+            <div class="status-message" id="status-msg"></div>
+        </div>
+
+        <div class="order-card" id="order-card">
+            <h2>🧾 Din beställning</h2>
+            <div id="order-items"></div>
+            <div class="order-total">
+                <span>Totalt</span>
+                <span id="order-total-price"></span>
+            </div>
+            <div class="modify-note" id="modify-note"></div>
+        </div>
+
+        <div class="upsell" id="upsell-section">
+            <h2>✨ Komplettera din beställning!</h2>
+            <div class="upsell-subtitle">Lägg till något gott medan du väntar</div>
+            <div id="upsell-items"></div>
+        </div>
+    </div>
+</div>
+
+<div class="footer">
+    <a href="tel:+46766867777">📞 076-686 77 77</a> · Pizzeria Elken<br>
+    Byggt med <a href="https://46elks.com/register/pizzanummer">46elks</a> · <a href="https://pizzanummer.se">pizzanummer.se</a>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = window.location.pathname.split('/t/')[1];
+let currentOrder = null;
+let extras = [];
+let busy = false;
+
+const STATUS_MAP = {
+    new:    { msg: 'Din beställning har tagits emot! Vi börjar snart.', step: 0 },
+    change: { msg: 'Din beställning väntar på ändring.', step: 0 },
+    oven:   { msg: '🔥 Din pizza tillagas just nu! Ca 15 min kvar.', step: 1 },
+    ready:  { msg: '✅ Din beställning är klar! Kom och hämta!', step: 2 },
+    picked: { msg: '🎉 Smaklig måltid! Tack för besöket!', step: 3 },
+};
+
+function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+function getExtraCounts() {
+    const counts = {};
+    if (!currentOrder) return counts;
+    currentOrder.items.forEach(item => {
+        if (item.type === 'extra') {
+            counts[item.name] = (counts[item.name] || 0) + 1;
+        }
+    });
+    return counts;
+}
+
+function findExtraIndex(name, fromEnd) {
+    if (!currentOrder) return -1;
+    if (fromEnd) {
+        for (let i = currentOrder.items.length - 1; i >= 0; i--) {
+            if (currentOrder.items[i].type === 'extra' && currentOrder.items[i].name === name) return i;
+        }
+    } else {
+        for (let i = 0; i < currentOrder.items.length; i++) {
+            if (currentOrder.items[i].type === 'extra' && currentOrder.items[i].name === name) return i;
+        }
+    }
+    return -1;
+}
+
+async function loadOrder() {
+    try {
+        const res = await fetch('/api/track/' + TOKEN);
+        if (!res.ok) {
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('no-order').style.display = '';
+            return;
+        }
+        currentOrder = await res.json();
+        renderOrder();
+    } catch (e) {
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('no-order').style.display = '';
+    }
+}
+
+async function loadExtras() {
+    try {
+        const res = await fetch('/api/extras');
+        extras = await res.json();
+    } catch (e) {
+        extras = [];
+    }
+}
+
+function renderOrder() {
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('no-order').style.display = 'none';
+    document.getElementById('order-view').style.display = '';
+
+    const o = currentOrder;
+    const status = STATUS_MAP[o.status] || STATUS_MAP.new;
+
+    const steps = ['new', 'oven', 'ready', 'picked'];
+    const currentIdx = status.step;
+    steps.forEach((s, i) => {
+        const el = document.getElementById('step-' + s);
+        el.className = 'step';
+        if (i < currentIdx) el.classList.add('done');
+        if (i === currentIdx) el.classList.add('active');
+    });
+
+    const lineWidth = currentIdx / (steps.length - 1) * 100;
+    document.getElementById('progress-line').style.width = `calc(${lineWidth}%)`;
+
+    const msgEl = document.getElementById('status-msg');
+    msgEl.textContent = status.msg;
+    msgEl.className = 'status-message ' + o.status;
+
+    // Group items for display
+    const grouped = [];
+    const seen = {};
+    o.items.forEach(item => {
+        const key = item.name + '|' + (item.type || 'pizza');
+        if (seen[key] !== undefined) {
+            grouped[seen[key]].qty++;
+            grouped[seen[key]].totalPrice += item.price;
+        } else {
+            seen[key] = grouped.length;
+            grouped.push({ ...item, qty: 1, totalPrice: item.price });
+        }
+    });
+
+    const itemsEl = document.getElementById('order-items');
+    itemsEl.innerHTML = grouped.map(item => {
+        const isExtra = item.type === 'extra';
+        const qtyLabel = item.qty > 1 ? `<span class="qty">${item.qty} st</span>` : '';
+        return `<div class="order-item">
+            <span class="name">${qtyLabel}${item.name}${isExtra ? '<span class="extra-tag">Tillägg</span>' : ''}</span>
+            <span class="price">${item.totalPrice} kr</span>
+        </div>`;
+    }).join('');
+
+    document.getElementById('order-total-price').textContent = o.total_price + ' kr';
+
+    const noteEl = document.getElementById('modify-note');
+    if (o.can_modify) {
+        noteEl.textContent = 'Du kan ändra din beställning tills den börjar tillagas.';
+        noteEl.className = 'modify-note';
+    } else if (o.status === 'oven' || o.status === 'ready') {
+        noteEl.textContent = '🔒 Din pizza tillagas — beställningen kan inte längre ändras.';
+        noteEl.className = 'locked-note';
+    } else {
+        noteEl.textContent = '';
+    }
+
+    const upsellEl = document.getElementById('upsell-section');
+    if (o.can_modify && extras.length) {
+        upsellEl.style.display = '';
+        renderUpsell();
+    } else {
+        upsellEl.style.display = 'none';
+    }
+}
+
+function renderUpsell() {
+    const counts = getExtraCounts();
+    const cats = {};
+    extras.forEach(e => {
+        if (!cats[e.cat]) cats[e.cat] = [];
+        cats[e.cat].push(e);
+    });
+
+    let html = '';
+    for (const [cat, items] of Object.entries(cats)) {
+        html += `<div class="upsell-cat">${cat}</div>`;
+        items.forEach(e => {
+            const qty = counts[e.name] || 0;
+            const hasQty = qty > 0;
+            html += `<div class="upsell-item ${hasQty ? 'has-qty' : ''}">
+                <span class="emoji">${e.emoji}</span>
+                <div class="info">
+                    <span class="name">${e.name}</span>
+                    <div class="unit-price">${e.price} kr/st</div>
+                </div>
+                ${hasQty ? `
+                    <div class="qty-controls">
+                        <button class="qty-btn minus" onclick="removeExtra('${e.name}')">−</button>
+                        <span class="qty-display">${qty}</span>
+                        <button class="qty-btn plus" onclick="addExtra('${e.id}')">+</button>
+                    </div>
+                ` : `
+                    <button class="add-btn" onclick="addExtra('${e.id}')">+${e.price} kr</button>
+                `}
+            </div>`;
+        });
+    }
+    document.getElementById('upsell-items').innerHTML = html;
+}
+
+async function addExtra(extraId) {
+    if (busy) return;
+    busy = true;
+    try {
+        const res = await fetch('/api/track/' + TOKEN + '/add-extra', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({extra_id: extraId}),
+        });
+        if (res.ok) {
+            showToast('Tillagt! 🎉');
+            await loadOrder();
+        } else {
+            const data = await res.json();
+            showToast(data.error || 'Kunde inte lägga till');
+        }
+    } catch (e) {
+        showToast('Något gick fel');
+    } finally {
+        busy = false;
+    }
+}
+
+async function removeExtra(name) {
+    if (busy) return;
+    busy = true;
+    const idx = findExtraIndex(name, true);
+    if (idx === -1) { busy = false; return; }
+    try {
+        const res = await fetch('/api/track/' + TOKEN + '/remove-item', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({index: idx}),
+        });
+        if (res.ok) {
+            showToast('Borttagen');
+            await loadOrder();
+        } else {
+            const data = await res.json();
+            showToast(data.error || 'Kunde inte ta bort');
+        }
+    } catch (e) {
+        showToast('Något gick fel');
+    } finally {
+        busy = false;
+    }
+}
+
+loadExtras();
+loadOrder();
+setInterval(loadOrder, 5000);
+</script>
+</body>
+</html>

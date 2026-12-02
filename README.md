@@ -2,7 +2,7 @@
 
 AI-driven pizzabeställning via telefon med realtids-dashboard och SMS-notifikationer.
 
-**Live demo:** [pizza.skyttberg.nu](https://pizza.skyttberg.nu)
+**Live demo:** [pizzanummer.se](https://pizzanummer.se) — ring och beställ av Pizzeria Elken
 
 ## Hur det fungerar
 
@@ -73,3 +73,7 @@ python voice_agent.py 8095   # Voice agent på port 8095
 ## Licens
 
 MIT
+
+## Licens
+
+MIT, se `LICENSE`.
