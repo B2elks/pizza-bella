@@ -9,16 +9,20 @@ Usage:
 """
 
 import hashlib
+import hmac
 import json
 import os
 import sqlite3
 import sys
 import threading
-from datetime import datetime
+import time
+from collections import deque
+from datetime import datetime, timedelta
+from functools import wraps
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, redirect, request, send_from_directory, session
 
 load_dotenv()
 
@@ -33,6 +37,58 @@ BASE_URL = os.getenv("BASE_URL", "https://pizza.skyttberg.nu")
 TOKEN_SECRET = os.getenv("TOKEN_SECRET")
 if not TOKEN_SECRET:
     raise RuntimeError("TOKEN_SECRET environment variable is required")
+
+# --- Åtkomst (2026-12-28) ---
+# Köksvyn är en publik demo och får läsas av alla, men utan nummer och token.
+# Köksknapparna kräver KITCHEN_PASSWORD (signerad sessionscookie). Röstagentens
+# anrop kräver INTERNAL_API_KEY i X-Internal-Key: nginx proxar också från
+# 127.0.0.1, så källadressen säger ingenting.
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    raise RuntimeError("SECRET_KEY environment variable is required")
+KITCHEN_PASSWORD = os.getenv("KITCHEN_PASSWORD")
+if not KITCHEN_PASSWORD:
+    raise RuntimeError("KITCHEN_PASSWORD environment variable is required")
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
+if not INTERNAL_API_KEY:
+    raise RuntimeError("INTERNAL_API_KEY environment variable is required")
+
+app.secret_key = SECRET_KEY
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+)
+
+LOGIN_FAIL_LIMIT = 10      # felförsök (totalt) ...
+LOGIN_FAIL_WINDOW = 600    # ... per tio minuter, sedan 429 även för rätt lösen
+_login_fel = deque()
+_login_lock = threading.Lock()
+
+
+def _lika(a, b):
+    return hmac.compare_digest((a or "").encode(), (b or "").encode())
+
+
+def kitchen_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not session.get("kitchen"):
+            return jsonify({"error": "login_required"}), 401
+        return f(*args, **kwargs)
+    wrapper._skydd = "kitchen"
+    return wrapper
+
+
+def internal_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not _lika(request.headers.get("X-Internal-Key"), INTERNAL_API_KEY):
+            return jsonify({"error": "forbidden"}), 403
+        return f(*args, **kwargs)
+    wrapper._skydd = "internal"
+    return wrapper
 
 
 def phone_to_token(phone):
@@ -56,6 +112,54 @@ def close_db(exception):
 
 
 ORDER_EXPIRE_SECONDS = 15 * 60  # Orders auto-expire after 15 minutes
+
+# --- Toll-fraud defenses ---
+# Country allowlist: only send SMS to Nordic destinations.
+ALLOWED_PREFIXES = ("+46", "+47", "+45", "+358", "+354")
+# Global SMS sliding-window rate limit: max N sends per window seconds.
+SMS_RATE_LIMIT = 15
+SMS_RATE_WINDOW = 60
+# Per-IP cap on order creation.
+ORDER_IP_LIMIT = 10
+ORDER_IP_WINDOW = 3600
+
+_sms_timestamps = deque()
+_sms_rate_lock = threading.Lock()
+_order_ip_hits = {}
+_order_ip_lock = threading.Lock()
+
+
+def is_allowed_destination(phone):
+    """True if the phone number targets an allowed (Nordic) country."""
+    return bool(phone) and phone.startswith(ALLOWED_PREFIXES)
+
+
+def _sms_rate_ok():
+    """Sliding-window global SMS rate check. Records a send if allowed."""
+    now = time.time()
+    with _sms_rate_lock:
+        while _sms_timestamps and now - _sms_timestamps[0] > SMS_RATE_WINDOW:
+            _sms_timestamps.popleft()
+        if len(_sms_timestamps) >= SMS_RATE_LIMIT:
+            return False
+        _sms_timestamps.append(now)
+        return True
+
+
+def _order_ip_ok(ip):
+    """Sliding-window per-IP cap on order creation. Records a hit if allowed."""
+    now = time.time()
+    with _order_ip_lock:
+        hits = _order_ip_hits.get(ip)
+        if hits is None:
+            hits = deque()
+            _order_ip_hits[ip] = hits
+        while hits and now - hits[0] > ORDER_IP_WINDOW:
+            hits.popleft()
+        if len(hits) >= ORDER_IP_LIMIT:
+            return False
+        hits.append(now)
+        return True
 
 
 def init_db():
@@ -122,6 +226,13 @@ def start_expire_timer():
 
 
 def send_sms(to, message):
+    if not is_allowed_destination(to):
+        app.logger.warning("Blocked non-Nordic SMS destination, skipping SMS to %s", to)
+        return False
+    if not _sms_rate_ok():
+        app.logger.warning("SMS rate limit exceeded (%s/%ss), skipping SMS to %s",
+                           SMS_RATE_LIMIT, SMS_RATE_WINDOW, to)
+        return False
     if not ELKS_API_USER or not ELKS_API_PASS:
         app.logger.warning("46elks credentials not set, skipping SMS to %s: %s", to, message)
         return False
@@ -175,11 +286,67 @@ def order_to_dict(row):
     }
 
 
+def public_order_dict(row):
+    """Order för köksvyn: inget nummer, ingen spårningstoken, inget call_id."""
+    d = order_to_dict(row)
+    phone = d.pop("customer_phone") or ""
+    d.pop("token", None)
+    d.pop("call_id", None)
+    d["phone_tail"] = phone[-2:] if len(phone) >= 2 else ""
+    return d
+
+
 # --- Dashboard routes ---
 
 @app.route("/")
 def index():
     return send_from_directory("static", "index.html")
+
+
+LOGIN_HTML = """<!doctype html><html lang="sv"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Köket — Pizzeria Elken</title>
+<style>:root{{--bg:#faf7f2;--fg:#1d1a16;--muted:#6b6258;--accent:#b8461b;--card:#fff;--border:#e4ddd3}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#16130f;--fg:#f3ede4;--muted:#b3a99c;--accent:#f08a5d;--card:#221d18;--border:#3a332b}}}}
+body{{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;padding:0 16px}}
+form{{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;width:100%;max-width:340px}}
+h1{{font-size:1.25rem;margin:0 0 1rem}}input,button{{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;border-radius:8px}}
+input{{border:1px solid var(--border);background:var(--bg);color:var(--fg);margin-bottom:.75rem}}
+button{{border:0;background:var(--accent);color:#fff;cursor:pointer}}.fel{{color:var(--accent);margin:0 0 .75rem}}
+a{{color:var(--muted);display:block;margin-top:1rem;text-align:center}}</style></head><body>
+<form method="post" action="/login"><h1>Logga in i köket</h1>{fel}
+<input type="password" name="password" placeholder="Köks-lösenord" autocomplete="current-password" autofocus required>
+<button type="submit">Logga in</button><a href="/">Tillbaka till köksvyn</a></form></body></html>"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        return LOGIN_HTML.format(fel="")
+    now = time.time()
+    with _login_lock:
+        while _login_fel and now - _login_fel[0] > LOGIN_FAIL_WINDOW:
+            _login_fel.popleft()
+        if len(_login_fel) >= LOGIN_FAIL_LIMIT:
+            return LOGIN_HTML.format(fel='<p class="fel">För många försök. Vänta tio minuter.</p>'), 429
+        if not _lika(request.form.get("password"), KITCHEN_PASSWORD):
+            _login_fel.append(now)
+            app.logger.warning("Felaktigt köks-lösenord")
+            return LOGIN_HTML.format(fel='<p class="fel">Fel lösenord.</p>'), 401
+    session.clear()
+    session["kitchen"] = True
+    session.permanent = True
+    return redirect("/", code=303)
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect("/", code=303)
+
+
+@app.route("/api/me")
+def me():
+    return jsonify({"kitchen": bool(session.get("kitchen"))})
 
 
 @app.route("/llms.txt")
@@ -366,6 +533,7 @@ def list_unavailable():
 
 
 @app.route("/api/unavailable/<int:pizza_nr>", methods=["POST"])
+@kitchen_required
 def set_unavailable(pizza_nr):
     """Mark a pizza as unavailable."""
     data = request.get_json()
@@ -378,6 +546,7 @@ def set_unavailable(pizza_nr):
 
 
 @app.route("/api/unavailable/<int:pizza_nr>", methods=["DELETE"])
+@kitchen_required
 def set_available(pizza_nr):
     """Mark a pizza as available again."""
     db = get_db()
@@ -427,6 +596,7 @@ def list_ingredients():
 
 
 @app.route("/api/ingredients/unavailable", methods=["POST"])
+@kitchen_required
 def set_ingredient_unavailable():
     """Mark an ingredient as unavailable — cascades to all pizzas with it."""
     from menu import MENU
@@ -456,6 +626,7 @@ def set_ingredient_unavailable():
 
 
 @app.route("/api/ingredients/unavailable", methods=["DELETE"])
+@kitchen_required
 def set_ingredient_available():
     """Mark an ingredient as available again — removes cascade."""
     from menu import MENU
@@ -501,11 +672,18 @@ def list_orders():
     rows = db.execute(
         "SELECT * FROM orders WHERE status NOT IN ('done', 'cancelled', 'picked') ORDER BY created_at DESC"
     ).fetchall()
-    return jsonify([order_to_dict(row) for row in rows])
+    return jsonify([public_order_dict(row) for row in rows])
 
 
 @app.route("/api/orders", methods=["POST"])
+@internal_required
 def create_order():
+    client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+    if not _order_ip_ok(client_ip):
+        app.logger.warning("Order rate limit exceeded for IP %s (%s/%ss)",
+                           client_ip, ORDER_IP_LIMIT, ORDER_IP_WINDOW)
+        return jsonify({"error": "Rate limit exceeded"}), 429
+
     data = request.get_json()
     if not data:
         return jsonify({"error": "No data"}), 400
@@ -545,6 +723,7 @@ def create_order():
 
 
 @app.route("/api/orders/<int:order_id>/oven", methods=["POST"])
+@kitchen_required
 def order_in_oven(order_id):
     db = get_db()
     row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -565,6 +744,7 @@ def order_in_oven(order_id):
 
 
 @app.route("/api/orders/<int:order_id>/ready", methods=["POST"])
+@kitchen_required
 def order_ready(order_id):
     db = get_db()
     row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -585,6 +765,7 @@ def order_ready(order_id):
 
 
 @app.route("/api/orders/<int:order_id>/picked", methods=["POST"])
+@kitchen_required
 def order_picked(order_id):
     db = get_db()
     row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -600,6 +781,7 @@ def order_picked(order_id):
 
 
 @app.route("/api/orders/<int:order_id>/cancel", methods=["POST"])
+@kitchen_required
 def order_cancel(order_id):
     db = get_db()
     row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -620,6 +802,7 @@ def order_cancel(order_id):
 
 
 @app.route("/api/orders/by-phone", methods=["GET"])
+@internal_required
 def orders_by_phone():
     phone = request.args.get("phone", "")
     status = request.args.get("status", "")
@@ -640,6 +823,7 @@ def orders_by_phone():
 
 
 @app.route("/api/orders/<int:order_id>/update", methods=["POST"])
+@internal_required
 def update_order(order_id):
     data = request.get_json()
     if not data:
@@ -659,6 +843,7 @@ def update_order(order_id):
 
 
 @app.route("/api/orders/<int:order_id>/change", methods=["POST"])
+@kitchen_required
 def order_change(order_id):
     db = get_db()
     row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()

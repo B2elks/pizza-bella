@@ -65,14 +65,30 @@ python voice_agent.py 8095   # Voice agent på port 8095
 ## 46elks-konfiguration
 
 1. Skaffa ett telefonnummer och ett WebSocket-nummer på [46elks.com](https://46elks.com)
-2. Peka WebSocket-numrets `ws_url` mot din server: `ws://din-server:8095`
-3. Sätt telefonnumrets `voice_start` till `{"connect":"+46007000XX"}` (ditt WS-nummer)
+2. Lägg voice_agent bakom nginx med TLS och en hemlig sökväg. Agenten lyssnar bara på
+   127.0.0.1, så ingen kan öppna en (betald) OpenAI-session direkt mot porten:
+
+   ```nginx
+   location = /ws { return 404; }
+   location /ws/HEMLIG-SLUMPSTRÄNG {
+       proxy_pass http://127.0.0.1:8095;
+       proxy_http_version 1.1;
+       proxy_set_header Upgrade $http_upgrade;
+       proxy_set_header Connection "upgrade";
+   }
+   ```
+3. Sätt WebSocket-numrets `websocket_url` till `wss://din-domän/ws/HEMLIG-SLUMPSTRÄNG`
+   (fältet heter `websocket_url`, inte `voice_start`, på WebSocket-nummer)
+4. Sätt telefonnumrets `voice_start` till `{"connect":"+46007000XX"}` (ditt WS-nummer)
 
 > **OBS:** Använd `--data-urlencode` vid curl mot 46elks API så att `+` inte blir mellanslag.
 
-## Licens
+## Säkerhet
 
-MIT
+- Köksvyn är publik men skrivskyddad: orderlistan visar varken telefonnummer eller spårningstoken.
+- Köksknapparna och lagret kräver `KITCHEN_PASSWORD` (`/login`).
+- Röstagentens anrop till order-API:t kräver `INTERNAL_API_KEY` i headern `X-Internal-Key`.
+- `python checks/verify.py` kontrollerar allt ovan, och att varje skrivande route är skyddad.
 
 ## Licens
 

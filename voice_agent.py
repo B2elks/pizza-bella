@@ -31,6 +31,8 @@ if not OPENAI_API_KEY:
     sys.exit(1)
 
 WEB_APP_URL = os.getenv("WEB_APP_URL", "http://127.0.0.1:8104")
+# Krävs av web_app för att skapa, uppdatera och slå upp ordrar (web_app.internal_required)
+INTERNAL_HEADERS = {"X-Internal-Key": os.getenv("INTERNAL_API_KEY", "")}
 CODEC = "pcm_24000"
 
 INSTRUCTIONS = f"""Du är en trevlig receptionist på Pizzeria Elken. Du svarar på svenska.
@@ -248,7 +250,7 @@ def process_order(order_data, customer_phone, call_id):
     }
 
     try:
-        resp = requests.post(f"{WEB_APP_URL}/api/orders", json=payload, timeout=5)
+        resp = requests.post(f"{WEB_APP_URL}/api/orders", json=payload, headers=INTERNAL_HEADERS, timeout=5)
         if resp.ok:
             order = resp.json()
             log.info("Order #%s created: %s", order["id"], all_items)
@@ -271,7 +273,7 @@ def process_update_order(order_id, order_data):
     payload = {"items": all_items, "total_price": total}
 
     try:
-        resp = requests.post(f"{WEB_APP_URL}/api/orders/{order_id}/update", json=payload, timeout=5)
+        resp = requests.post(f"{WEB_APP_URL}/api/orders/{order_id}/update", json=payload, headers=INTERNAL_HEADERS, timeout=5)
         if resp.ok:
             log.info("Order #%s updated: %s", order_id, all_items)
             return {"success": True, "order_id": order_id, "total_price": total}
@@ -289,6 +291,7 @@ def check_change_order(caller_phone):
         resp = requests.get(
             f"{WEB_APP_URL}/api/orders/by-phone",
             params={"phone": caller_phone, "status": "change"},
+            headers=INTERNAL_HEADERS,
             timeout=5,
         )
         if resp.ok:
@@ -499,7 +502,7 @@ async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8103
     log.info("Pizza voice agent starting on port %d", port)
 
-    async with websockets.serve(handle_call, "0.0.0.0", port):
+    async with websockets.serve(handle_call, "127.0.0.1", port):
         await asyncio.Future()
 
 

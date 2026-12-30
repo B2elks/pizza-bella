@@ -123,6 +123,8 @@
 
         .theme-toggle{background:none;border:1px solid var(--border);border-radius:8px;padding:0.25rem 0.55rem;cursor:pointer;font-size:1rem;transition:border-color 0.2s;line-height:1}
         .theme-toggle:hover{border-color:var(--accent)}
+        .kitchen-link{text-decoration:none;display:inline-block}.kitchen-link[hidden]{display:none}
+        #kitchen-logout{display:inline}#kitchen-logout[hidden]{display:none}
 
         /* ── Hero ── */
         .hero{min-height:70vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:6rem 2rem 2rem;position:relative}
@@ -466,6 +468,8 @@
                     <button class="filter-btn active" data-filter="active" onclick="setFilter('active')">Att g&ouml;ra</button>
                     <button class="filter-btn" data-filter="ready" onclick="setFilter('ready')">Klara</button>
                     <button class="filter-btn" data-filter="all" onclick="setFilter('all')">Alla</button>
+                    <a class="filter-btn kitchen-link" id="kitchen-login" href="/login">K&ouml;ket: logga in</a>
+                    <form id="kitchen-logout" method="post" action="/logout" hidden><button class="filter-btn kitchen-link" type="submit">Logga ut</button></form>
                 </div>
             </div>
             <div id="orders">
@@ -1060,6 +1064,14 @@ const EXTRAS = [
 const CATEGORIES=["Klassisk","Jakt","Inbakad","Älgfilé","Special","Norrland","Legendarisk"];
 const STATUS_LABELS={new:"NY",oven:"I UGNEN",ready:"KLAR",picked:"HÄMTAD",change:"ÄNDRING"};
 let unavailableMap={};
+// Text från ordrar (namn från röstsamtal) escapas alltid innan den hamnar i innerHTML
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+// Köksknapparna visas bara för inloggade (servern kräver det ändå, se /api/me)
+let isKitchen=false;
+function kravLogin(){if(!isKitchen){location.href="/login";return true}return false}
+async function kok(url,opts){const r=await fetch(url,opts);if(r.status===401){isKitchen=false;location.href="/login"}return r}
+async function fetchMe(){try{const r=await fetch("/api/me");isKitchen=!!(await r.json()).kitchen}catch(e){isKitchen=false}
+    document.getElementById("kitchen-login").hidden=isKitchen;document.getElementById("kitchen-logout").hidden=!isKitchen}
 
 function renderExtras(){
     const drinks=EXTRAS.filter(e=>e.cat==="Dryck");
@@ -1091,6 +1103,7 @@ function renderMenu(){
 
 let modalPizzaNr=null;
 function toggleAvailability(nr,name){
+    if(kravLogin())return;
     modalPizzaNr=nr;
     const isUnavailable=unavailableMap[nr]!==undefined;
     const overlay=document.getElementById("modal-overlay");
@@ -1117,11 +1130,11 @@ function toggleAvailability(nr,name){
 function closeModal(e){if(e&&e.target!==e.currentTarget)return;document.getElementById("modal-overlay").classList.remove("open");modalPizzaNr=null}
 async function markUnavailable(){
     const reason=document.getElementById("modal-reason").value.trim();
-    try{await fetch(`/api/unavailable/${modalPizzaNr}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reason})});unavailableMap[modalPizzaNr]=reason;renderMenu()}catch(e){console.error(e)}
+    try{const r=await kok(`/api/unavailable/${modalPizzaNr}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reason})});if(r.ok){unavailableMap[modalPizzaNr]=reason;renderMenu()}}catch(e){console.error(e)}
     closeModal();
 }
 async function markAvailable(){
-    try{await fetch(`/api/unavailable/${modalPizzaNr}`,{method:"DELETE"});delete unavailableMap[modalPizzaNr];renderMenu()}catch(e){console.error(e)}
+    try{const r=await kok(`/api/unavailable/${modalPizzaNr}`,{method:"DELETE"});if(r.ok){delete unavailableMap[modalPizzaNr];renderMenu()}}catch(e){console.error(e)}
     closeModal();
 }
 async function fetchUnavailable(){
@@ -1136,26 +1149,28 @@ function renderOrders(orders){
         el.innerHTML=`<div class="no-orders"><span class="icon">&#129420;</span>${msg}</div>`;return;
     }
     el.innerHTML=filtered.map(o=>{
-        const items=o.items.map(i=>{const qty=i.qty?`${i.qty} st `:'';return `${qty}${i.name}`}).join(", ");
+        const items=o.items.map(i=>{const qty=i.qty?`${esc(i.qty)} st `:'';return `${qty}${esc(i.name)}`}).join(", ");
         const time=new Date(o.created_at).toLocaleTimeString("sv-SE",{hour:"2-digit",minute:"2-digit"});
         const buttons=getButtons(o);
-        const noteHtml=(o.status==='change'&&o.change_note)?`<div class="order-change-note">${o.change_note}</div>`:'';
-        return `<div class="order-card status-${o.status}"><div class="order-header"><span class="order-id"><span class="nr">#${o.id}</span> ${o.customer_name}</span><span class="order-status ${o.status}">${STATUS_LABELS[o.status]||o.status}</span></div>${noteHtml}<div class="order-items">${items}</div><div class="order-meta"><span>${o.total_price} kr</span><span>${time}</span></div><div class="order-actions">${buttons}</div></div>`;
+        const noteHtml=(o.status==='change'&&o.change_note)?`<div class="order-change-note">${esc(o.change_note)}</div>`:'';
+        const st=esc(o.status);
+        return `<div class="order-card status-${st}"><div class="order-header"><span class="order-id"><span class="nr">#${esc(o.id)}</span> ${esc(o.customer_name)}</span><span class="order-status ${st}">${STATUS_LABELS[o.status]||st}</span></div>${noteHtml}<div class="order-items">${items}</div><div class="order-meta"><span>${esc(o.total_price)} kr</span><span>${time}</span></div><div class="order-actions">${buttons}</div></div>`;
     }).join("");
 }
 function getButtons(order){
+    if(!isKitchen)return "";
     const s=order.status;const btns=[];
     if(s==="new")btns.push(`<button class="btn-oven" onclick="updateOrder(this,${order.id},'oven')">I ugnen</button>`);
     if(s==="new"||s==="oven")btns.push(`<button class="btn-ready" onclick="updateOrder(this,${order.id},'ready')">Klar att hämta</button>`);
     if(s==="ready")btns.push(`<button class="btn-picked" onclick="updateOrder(this,${order.id},'picked')">Upphämtad</button>`);
-    if(s==="new"||s==="oven")btns.push(`<button class="btn-change" onclick="openChangeModal(${order.id},'${order.customer_name.replace(/'/g,"\\'")}')">Ändra order</button>`);
+    if(s==="new"||s==="oven")btns.push(`<button class="btn-change" onclick="openChangeModal(${order.id})">Ändra order</button>`);
     if(s!=="picked")btns.push(`<button class="btn-cancel" onclick="confirmCancel(this,${order.id})">Avbeställ</button>`);
     return btns.join("");
 }
 let updating=false;
 async function updateOrder(btn,id,action){
     if(updating)return;updating=true;btn.disabled=true;btn.textContent="...";
-    try{await fetch(`/api/orders/${id}/${action}`,{method:"POST"});await fetchOrders()}catch(e){console.error(e)}finally{updating=false}
+    try{await kok(`/api/orders/${id}/${action}`,{method:"POST"});await fetchOrders()}catch(e){console.error(e)}finally{updating=false}
 }
 function confirmCancel(btn,id){if(confirm("Vill du avbeställa denna order?"))updateOrder(btn,id,"cancel")}
 let currentFilter="active";let allOrders=[];
@@ -1167,12 +1182,12 @@ function filterOrders(orders){
 async function fetchOrders(){try{const resp=await fetch("/api/orders");allOrders=await resp.json();renderOrders(allOrders)}catch(e){console.error(e)}}
 
 let changeOrderId=null;
-function openChangeModal(orderId,customerName){changeOrderId=orderId;document.getElementById("change-modal-title").textContent=`Ändra order #${orderId} (${customerName})`;document.getElementById("change-note-input").value="";document.getElementById("change-modal").classList.add("open");setTimeout(()=>document.getElementById("change-note-input").focus(),100)}
+function openChangeModal(orderId){const o=allOrders.find(x=>x.id===orderId);const customerName=o?o.customer_name:"";changeOrderId=orderId;document.getElementById("change-modal-title").textContent=`Ändra order #${orderId} (${customerName})`;document.getElementById("change-note-input").value="";document.getElementById("change-modal").classList.add("open");setTimeout(()=>document.getElementById("change-note-input").focus(),100)}
 function closeChangeModal(e){if(e&&e.target!==e.currentTarget)return;document.getElementById("change-modal").classList.remove("open");changeOrderId=null}
-async function submitChangeOrder(){const note=document.getElementById("change-note-input").value.trim();try{await fetch(`/api/orders/${changeOrderId}/change`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note})});await fetchOrders()}catch(e){console.error(e)}closeChangeModal()}
+async function submitChangeOrder(){const note=document.getElementById("change-note-input").value.trim();try{await kok(`/api/orders/${changeOrderId}/change`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note})});await fetchOrders()}catch(e){console.error(e)}closeChangeModal()}
 
 let ingredientData=[];
-function openIngredientModal(){document.getElementById("ing-modal").classList.add("open");fetchIngredients()}
+function openIngredientModal(){if(kravLogin())return;document.getElementById("ing-modal").classList.add("open");fetchIngredients()}
 function closeIngModal(e){if(e&&e.target!==e.currentTarget)return;document.getElementById("ing-modal").classList.remove("open")}
 async function fetchIngredients(){try{const resp=await fetch("/api/ingredients");ingredientData=await resp.json();renderIngredients()}catch(e){console.error(e)}}
 function renderIngredients(){
@@ -1180,18 +1195,18 @@ function renderIngredients(){
     el.innerHTML=ingredientData.map(ing=>{
         const cls=ing.available?"ing-toggle on":"ing-toggle off";
         const label=ing.available?"":" (SLUT)";
-        return `<div class="ing-item"><span><span class="ing-name">${ing.name}${label}</span><span class="ing-count">${ing.pizza_count} pizzor</span></span><button class="${cls}" onclick="toggleIngredient('${ing.name.replace(/'/g,"\\'")}',${ing.available})"></button></div>`;
+        return `<div class="ing-item"><span><span class="ing-name">${esc(ing.name)}${label}</span><span class="ing-count">${ing.pizza_count} pizzor</span></span><button class="${cls}" onclick="toggleIngredient('${ing.name.replace(/'/g,"\\'")}',${ing.available})"></button></div>`;
     }).join("");
 }
 async function toggleIngredient(name,isAvailable){
     try{
-        if(isAvailable){await fetch("/api/ingredients/unavailable",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ingredient:name})})}
-        else{await fetch("/api/ingredients/unavailable",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({ingredient:name})})}
+        if(isAvailable){await kok("/api/ingredients/unavailable",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ingredient:name})})}
+        else{await kok("/api/ingredients/unavailable",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({ingredient:name})})}
         await fetchIngredients();await fetchUnavailable();
     }catch(e){console.error(e)}
 }
 
-fetchUnavailable();renderExtras();fetchOrders();setInterval(fetchOrders,3000);
+fetchUnavailable();renderExtras();fetchMe().then(fetchOrders);setInterval(fetchOrders,3000);
 </script>
 </body>
 </html>
